@@ -9,6 +9,7 @@ A friendly desktop app for clinic and lab reception. Register each patient once,
 - **Visits**: height, weight (BMI is calculated), blood pressure and pulse, plus complaint and diagnosis.
 - **Prescriptions** added to each visit, with doctors grouped by department.
 - **Patient history** shows every past visit.
+- **Condition graphs**: each patient's current condition (Good, Watch or Concern), a blood pressure trend graph, and a clinic overview of who needs attention. These are screening guides only and do not replace a doctor's assessment.
 - **Backup and restore**: encrypted `.lrbak` files, with an automatic backup each time the app closes.
 
 ## Run it from source

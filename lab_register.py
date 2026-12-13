@@ -15,6 +15,8 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 from PySide6.QtCore import Qt
+from PySide6.QtCharts import QChart, QChartView, QLineSeries, QPieSeries
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
@@ -103,6 +105,34 @@ def rx_line(medicine, dose, freq, days):
     if days:
         parts.append(f"{esc(days)} days")
     return "<li>" + ", ".join(parts) + "</li>"
+
+
+# Screening guide only. Thresholds follow common adult guidelines (blood pressure: AHA; BMI: WHO).
+# The doctor always makes the final decision.
+def assess(sys_, dia, bmi, pulse):
+    if sys_ is None and bmi is None and pulse is None:
+        return "No data", []
+    concern, watch = [], []
+    if sys_ is not None:
+        if sys_ >= 140 or (dia or 0) >= 90:
+            concern.append("high blood pressure")
+        elif sys_ >= 120 or (dia or 0) >= 80:
+            watch.append("blood pressure slightly raised")
+    if bmi is not None:
+        if bmi >= 30 or bmi < 16:
+            concern.append("weight far from the healthy range")
+        elif bmi >= 25 or bmi < 18.5:
+            watch.append("weight outside the healthy range")
+    if pulse is not None:
+        if pulse > 120 or pulse < 50:
+            concern.append("pulse far from the usual range")
+        elif pulse > 100 or pulse < 60:
+            watch.append("pulse slightly outside the usual range")
+    if concern:
+        return "Concern", concern
+    if watch:
+        return "Watch", watch
+    return "Good", []
 
 
 # ---------- passwords and encrypted backups ----------
@@ -212,6 +242,7 @@ class Main(QMainWindow):
         side.addWidget(self.q)
         side.addWidget(self.results, 1)
         for text, slot in [("New patient", self.new_patient),
+                           ("Clinic overview", self.show_overview),
                            ("Doctors by department", self.show_doctors),
                            ("Back up now", self.backup_now),
                            ("Restore from backup", self.restore)]:
@@ -236,7 +267,8 @@ class Main(QMainWindow):
         self.reg = self.build_register()
         self.pat = self.build_patient()
         self.docs = self.build_doctors()
-        for page in (self.home, self.reg, self.pat, self.docs):
+        self.overview = self.build_overview()
+        for page in (self.home, self.reg, self.pat, self.docs, self.overview):
             self.stack.addWidget(page)
         self.stack.setCurrentWidget(self.home)
         self.search()
@@ -338,6 +370,8 @@ class Main(QMainWindow):
         self.p_details = label("")
         v.addWidget(self.p_head)
         v.addWidget(self.p_details)
+        self.p_status = label("")
+        v.addWidget(self.p_status)
         v.addWidget(label("<h3>New visit</h3>"))
         grid = QGridLayout()
         self.v = {}
@@ -381,6 +415,9 @@ class Main(QMainWindow):
         save = QPushButton("Save visit")
         save.clicked.connect(self.save_visit)
         v.addWidget(save, 0, Qt.AlignmentFlag.AlignLeft)
+        self.trend = QChartView()
+        self.trend.setMinimumHeight(260)
+        v.addWidget(self.trend)
         v.addWidget(label("<h3>Patient history</h3>"))
         self.history = QTextBrowser()
         self.history.setMinimumHeight(240)
@@ -409,6 +446,14 @@ class Main(QMainWindow):
             for k, v in details) + "</table>")
         self.reset_visit()
         self.refresh_history()
+        status, reasons = self.patient_status(pid)
+        shown = "No readings yet" if status == "No data" else status
+        colour = {"Good": "#1E7B4B", "Watch": "#B26A00", "Concern": "#A3271F"}.get(status, "#55686B")
+        note = f" &ndash; {esc(', '.join(reasons))}" if reasons else ""
+        self.p_status.setText(f'<p style="font-size:16px">Current condition: '
+                              f'<b style="color:{colour}">{shown}</b>{note}</p>')
+        self._trend_chart = self.trend_chart(pid)
+        self.trend.setChart(self._trend_chart)
         self.stack.setCurrentWidget(self.pat)
 
     def reset_visit(self):
@@ -551,6 +596,81 @@ class Main(QMainWindow):
             self.conn.execute("DELETE FROM doctors WHERE id = ?", (item.data(Qt.ItemDataRole.UserRole),))
             self.conn.commit()
             self.refresh_doctors()
+
+    # ----- condition, graphs and clinic overview -----
+    def patient_status(self, pid):
+        row = self.conn.execute("SELECT sys, dia, bmi, pulse FROM visits WHERE patient_id = ? "
+                                "ORDER BY date DESC, id DESC LIMIT 1", (pid,)).fetchone()
+        return assess(*row) if row else ("No data", [])
+
+    def trend_chart(self, pid):
+        rows = self.conn.execute("SELECT sys, dia FROM visits WHERE patient_id = ? AND sys IS NOT NULL "
+                                 "ORDER BY date, id", (pid,)).fetchall()
+        chart = QChart()
+        if not rows:
+            chart.setTitle("No blood pressure readings yet")
+            return chart
+        systolic, diastolic, limit = QLineSeries(), QLineSeries(), QLineSeries()
+        systolic.setName("Systolic (top number)")
+        diastolic.setName("Diastolic (bottom number)")
+        limit.setName("High blood pressure (140)")
+        limit.setColor(QColor("#A3271F"))
+        for i, (s, d) in enumerate(rows, start=1):
+            systolic.append(i, s)
+            diastolic.append(i, d)
+        limit.append(1, 140)
+        limit.append(max(len(rows), 2), 140)
+        for series in (systolic, diastolic, limit):
+            chart.addSeries(series)
+        chart.createDefaultAxes()
+        chart.setTitle("Blood pressure over visits")
+        for axis in chart.axes(Qt.Orientation.Horizontal):
+            axis.setTitleText("Visit number")
+        for axis in chart.axes(Qt.Orientation.Vertical):
+            axis.setTitleText("mmHg")
+        return chart
+
+    def build_overview(self):
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addWidget(label("<h2>Clinic health overview</h2><p>Each patient's latest visit is shown. This is a "
+                          "screening guide for staff and doctors. It does not replace a doctor's assessment.</p>"))
+        self.pie_view = QChartView()
+        self.pie_view.setMinimumHeight(300)
+        v.addWidget(self.pie_view)
+        v.addWidget(label("<h3>Patients who need attention</h3><p>Click a name to open the record.</p>"))
+        self.attention = QListWidget()
+        self.attention.itemClicked.connect(self.on_result)
+        v.addWidget(self.attention)
+        return page
+
+    def show_overview(self):
+        self.refresh_overview()
+        self.stack.setCurrentWidget(self.overview)
+
+    def refresh_overview(self):
+        colours = {"Good": "#1E7B4B", "Watch": "#E0A100", "Concern": "#A3271F", "No data": "#9AA9A6"}
+        counts = {status: 0 for status in colours}
+        flagged = []
+        for pid, name in self.conn.execute("SELECT id, name FROM patients").fetchall():
+            status, reasons = self.patient_status(pid)
+            counts[status] += 1
+            if status in ("Concern", "Watch"):
+                flagged.append((status != "Concern", name, pid, status, reasons))
+        self.attention.clear()
+        for _, name, pid, status, reasons in sorted(flagged, key=lambda f: f[0]):
+            item = QListWidgetItem(f"{status}: {name} ({pcode(pid)})\n{', '.join(reasons)}")
+            item.setData(Qt.ItemDataRole.UserRole, pid)
+            self.attention.addItem(item)
+        series = QPieSeries()
+        for status, n in counts.items():
+            if n:
+                series.append(f"{status} ({n})", n).setColor(QColor(colours[status]))
+        self._pie_chart = QChart()
+        self._pie_chart.addSeries(series)
+        self._pie_chart.setTitle("Patients by current condition" if any(counts.values()) else "No patients yet")
+        self._pie_chart.legend().setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.pie_view.setChart(self._pie_chart)
 
     # ----- backup and restore -----
     def make_backup(self, folder):
