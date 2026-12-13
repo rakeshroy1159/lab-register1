@@ -1,4 +1,4 @@
-name: Build Windows app
+ name: Build Windows app
 
 on:
   push:
@@ -23,10 +23,11 @@ jobs:
           python -m pip install -r requirements.txt pyinstaller
 
       - name: Build Lab Register.exe
-        run: python -m PyInstaller --onefile --windowed --noconfirm --name "Lab Register" lab_register.py
+        run: python -m PyInstaller --onefile --windowed --noconfirm --name "Lab Register" --icon lab_register.ico --add-data "lab_register.ico;." lab_register.py
 
       - name: Upload the Windows app
         uses: actions/upload-artifact@v4
         with:
           name: Lab-Register-Windows
           path: dist/*.exe
+
