@@ -16,26 +16,35 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 from PySide6.QtCore import Qt
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QPieSeries
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFileDialog, QGridLayout, QHBoxLayout, QInputDialog,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QStackedWidget, QTableWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 APP = "Lab Register"
-STYLE = """
-QWidget { font-family: "Segoe UI", Arial; font-size: 14px; color: #16262A; background: #F2F5F1; }
-QLabel { background: transparent; }
-QLineEdit, QComboBox, QPlainTextEdit, QTextBrowser, QListWidget, QTableWidget {
-    background: #FFFFFF; border: 1px solid #C9D5D1; border-radius: 6px; padding: 6px; }
-QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus { border: 2px solid #0D6A62; }
-QPushButton { background: #0D6A62; color: #FFFFFF; border: none; border-radius: 6px;
-    padding: 9px 16px; font-weight: bold; }
-QPushButton:hover { background: #0B5A53; }
-QPushButton:pressed { background: #084741; }
-QListWidget::item { padding: 6px; }
-QListWidget::item:selected { background: #DCEDE9; color: #16262A; }
+THEMES = {
+    "light": dict(bg="#EAF3FF", card="#FFFFFF", ink="#0B2545", muted="#5B6F8F", line="#CFE0F7", accent="#1565C0"),
+    "dark": dict(bg="#0B1A33", card="#12284A", ink="#E8F1FF", muted="#9DB7DA", line="#1E3A63", accent="#4DA3FF"),
+}
+PILL = {"Good": "#1E9E5A", "Watch": "#E0A100", "Concern": "#D6453D", "No data": "#8A93B8"}
+
+
+def make_style(t):
+    return f"""
+QWidget {{ font-family: "Segoe UI", Arial; font-size: 14px; color: {t['ink']}; background: {t['bg']}; }}
+QWidget#sidebar {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0D47A1, stop:1 #1E88E5); }}
+QWidget#sidebar QLabel {{ color: #FFFFFF; background: transparent; }}
+QWidget#sidebar QPushButton {{ background: rgba(255, 255, 255, 0.16); color: #FFFFFF; text-align: left; padding: 10px 14px; }}
+QWidget#sidebar QPushButton:hover {{ background: rgba(255, 255, 255, 0.30); }}
+QPushButton {{ background: {t['accent']}; color: #FFFFFF; border: none; border-radius: 10px; padding: 9px 16px; font-weight: bold; }}
+QLineEdit, QComboBox, QPlainTextEdit, QTextBrowser, QListWidget, QTableWidget {{ background: {t['card']}; border: 1px solid {t['line']}; border-radius: 10px; padding: 8px; }}
+QTextBrowser#feed {{ background: {t['bg']}; border: none; padding: 0px; }}
+QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{ border: 2px solid {t['accent']}; }}
+QListWidget::item {{ padding: 8px; border-radius: 8px; }}
+QListWidget::item:selected {{ background: {t['accent']}; color: #FFFFFF; }}
 """
+
 DATA = Path.home() / "Lab Register"
 DB = DATA / "lab_register.db"
 BACKUPS = DATA / "backups"
@@ -74,6 +83,12 @@ def pcode(pid): return f"P{pid:05d}"
 def digits(s): return re.sub(r"\D", "", s or "")
 def last10(s): return digits(s)[-10:]
 def fmt(x): return "–" if x is None else f"{x:g}"
+
+
+def resource(name):
+    # Files packed inside the .exe are unpacked to a temporary folder (sys._MEIPASS)
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return base / name
 
 
 def valid_date(s):
@@ -225,6 +240,7 @@ class Main(QMainWindow):
     def __init__(self, conn, pw):
         super().__init__()
         self.conn, self.pw, self.cur_pid, self.restored = conn, pw, None, False
+        self.dark = False
         self.setWindowTitle(APP)
         self.resize(1180, 760)
         root = QWidget()
@@ -232,7 +248,8 @@ class Main(QMainWindow):
         outer = QHBoxLayout(root)
 
         side = QVBoxLayout()
-        side.addWidget(QLabel("Find patient"))
+        side.addWidget(label("<h2>🧪 Lab Register</h2>"))
+        side.addWidget(QLabel("Find a patient"))
         self.q = QLineEdit()
         self.q.setPlaceholderText("Type a mobile number, name or patient ID")
         self.q.textChanged.connect(self.search)
@@ -241,29 +258,28 @@ class Main(QMainWindow):
         self.results.itemClicked.connect(self.on_result)
         side.addWidget(self.q)
         side.addWidget(self.results, 1)
-        for text, slot in [("New patient", self.new_patient),
-                           ("Clinic overview", self.show_overview),
-                           ("Doctors by department", self.show_doctors),
-                           ("Back up now", self.backup_now),
-                           ("Restore from backup", self.restore)]:
+        for text, slot in [("🏠  Home feed", self.show_home),
+                           ("➕  New patient", self.new_patient),
+                           ("📊  Clinic overview", self.show_overview),
+                           ("🩺  Doctors by department", self.show_doctors),
+                           ("💾  Back up now", self.backup_now),
+                           ("🔄  Restore from backup", self.restore),
+                           ("🌙  Dark mode on / off", self.toggle_theme)]:
             button = QPushButton(text)
             button.clicked.connect(slot)
             side.addWidget(button)
         panel = QWidget()
+        panel.setObjectName("sidebar")
         panel.setLayout(side)
         panel.setFixedWidth(300)
         outer.addWidget(panel)
 
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, 1)
-        self.home = label("<h2>Welcome to Lab Register</h2>"
-                          "<p>Search by mobile number, name or patient ID before you register anyone. "
-                          "If the patient is already on file, open their record.</p>"
-                          "<p>At check-in, record height, weight and blood pressure, then add the "
-                          "doctor's prescription under that visit.</p>"
-                          "<p>Use <b>Back up now</b> regularly. Backups are encrypted with your "
-                          "login password.</p>")
-        self.home.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.home = QTextBrowser()
+        self.home.setObjectName("feed")
+        self.home.setOpenLinks(False)
+        self.home.anchorClicked.connect(self.on_feed_link)
         self.reg = self.build_register()
         self.pat = self.build_patient()
         self.docs = self.build_doctors()
@@ -271,6 +287,7 @@ class Main(QMainWindow):
         for page in (self.home, self.reg, self.pat, self.docs, self.overview):
             self.stack.addWidget(page)
         self.stack.setCurrentWidget(self.home)
+        self.refresh_home()
         self.search()
 
     # ----- search and navigation -----
@@ -597,6 +614,67 @@ class Main(QMainWindow):
             self.conn.commit()
             self.refresh_doctors()
 
+    # ----- home feed, theme and navigation -----
+    def current_theme(self):
+        return THEMES["dark" if self.dark else "light"]
+
+    def show_home(self):
+        self.refresh_home()
+        self.stack.setCurrentWidget(self.home)
+
+    def refresh_home(self):
+        t = self.current_theme()
+        today = dt.date.today().isoformat()
+        patient_ids = [pid for (pid,) in self.conn.execute("SELECT id FROM patients").fetchall()]
+        flagged = sum(1 for pid in patient_ids if self.patient_status(pid)[0] in ("Concern", "Watch"))
+        visits_today = self.conn.execute("SELECT COUNT(*) FROM visits WHERE date = ?", (today,)).fetchone()[0]
+        hour = dt.datetime.now().hour
+        hello = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
+        stats = [(len(patient_ids), "Patients"), (visits_today, "Visits today"), (flagged, "Need attention")]
+        stat_cells = "".join(
+            f'<td bgcolor="{t["card"]}" align="center" width="33%" style="padding:14px">'
+            f'<span style="font-size:26px;font-weight:bold;color:{t["accent"]}">{n}</span><br>'
+            f'<span style="color:{t["muted"]}">{text}</span></td>'
+            for n, text in stats)
+        rows = self.conn.execute(
+            "SELECT p.id, p.name, v.date, v.dept, v.doctor, v.sys, v.dia, v.pulse, v.bmi "
+            "FROM visits v JOIN patients p ON p.id = v.patient_id "
+            "ORDER BY v.date DESC, v.id DESC LIMIT 12").fetchall()
+        cards = []
+        for pid, name, date_s, dept, doc, sys_, dia, pulse, bmi in rows:
+            status, _ = assess(sys_, dia, bmi, pulse)
+            initials = "".join(w[0] for w in name.split()[:2]).upper()
+            bp = "–" if sys_ is None else f"{sys_}/{dia}"
+            cards.append(
+                f'<table width="100%" cellspacing="0" cellpadding="12"><tr>'
+                f'<td width="56" bgcolor="{t["accent"]}" align="center">'
+                f'<span style="color:#FFFFFF;font-size:16px;font-weight:bold">{esc(initials)}</span></td>'
+                f'<td bgcolor="{t["card"]}"><a href="patient:{pid}" style="font-size:15px;font-weight:bold">'
+                f'{esc(name)}</a><br>'
+                f'<span style="color:{t["muted"]}">{esc(dept)}, {esc(doc)}, {esc(date_s)}</span><br>'
+                f'<span style="color:{t["muted"]}">Blood pressure {bp}, pulse {fmt(pulse)}, BMI {fmt(bmi)}</span></td>'
+                f'<td width="120" bgcolor="{t["card"]}" align="center">'
+                f'<span style="background-color:{PILL[status]};color:#FFFFFF;font-weight:bold">'
+                f'&nbsp; {status} &nbsp;</span></td>'
+                f'</tr></table><br>')
+        feed = "".join(cards) or (f'<p style="color:{t["muted"]}">No visits yet. '
+                                  'Register a patient and record their first visit.</p>')
+        self.home.setHtml(
+            f'<h2>{hello}, reception</h2>'
+            f'<p style="color:{t["muted"]}">Here is what is happening at the clinic today.</p>'
+            f'<table width="100%" cellspacing="8"><tr>{stat_cells}</tr></table>'
+            f'<h3>Recent visits</h3>{feed}')
+
+    def toggle_theme(self):
+        self.dark = not self.dark
+        QApplication.instance().setStyleSheet(make_style(self.current_theme()))
+        self.refresh_home()
+
+    def on_feed_link(self, url):
+        kind, _, value = url.toString().partition(":")
+        if kind == "patient" and value.isdigit():
+            self.open_patient(int(value))
+
     # ----- condition, graphs and clinic overview -----
     def patient_status(self, pid):
         row = self.conn.execute("SELECT sys, dia, bmi, pulse FROM visits WHERE patient_id = ? "
@@ -731,7 +809,8 @@ class Main(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(make_style(THEMES["light"]))
+    app.setWindowIcon(QIcon(str(resource("lab_register.ico"))))
     conn = connect()
     login = Login(conn)
     login.exec()
